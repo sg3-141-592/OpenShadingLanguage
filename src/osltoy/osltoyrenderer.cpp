@@ -149,9 +149,17 @@ OSLToyRenderer::render_image()
     m_shadingsys->attribute("renderer_outputs", TypeDesc(TypeDesc::STRING, 1),
                             &outputs);
 
+    // A shader may have no output to show, for example a surface shader which
+    // only assigns Ci.  shade_image() requires the output to exist.
+    ShaderGroupRef group = shadergroup();
+    if (!m_shadingsys->find_symbol(*group, selected_output)) {
+        OIIO::ImageBufAlgo::zero(m_framebuffer);
+        return;
+    }
+
     OIIO::paropt popt(0, OIIO::paropt::SplitDir::Tile, 4096);
-    shade_image(*shadingsys(), *shadergroup(), &m_shaderglobals_template,
-                m_framebuffer, outputs, ShadePixelCenters, OIIO::ROI(), popt);
+    shade_image(*shadingsys(), *group, &m_shaderglobals_template, m_framebuffer,
+                outputs, ShadePixelCenters, OIIO::ROI(), popt);
     //    std::cout << timer() << "\n";
 }
 
