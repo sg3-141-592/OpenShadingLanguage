@@ -140,12 +140,110 @@ OSLToyPreview::set_material(Material material)
 
 
 void
+OSLToyPreview::orbit(float dx, float dy)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const float radians_per_pixel = 0.01f;
+        const float limit             = 0.49f * pi;  // stay off the poles
+        m_orbit.yaw -= radians_per_pixel * dx;
+        m_orbit.pitch = std::clamp(m_orbit.pitch + radians_per_pixel * dy,
+                                   -limit, limit);
+    }
+    camera_changed();
+}
+
+
+
+void
+OSLToyPreview::pan(float dx, float dy)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const TestRenderCamera c = camera();
+        Vec3 forward(c.target[0] - c.eye[0], c.target[1] - c.eye[1],
+                     c.target[2] - c.eye[2]);
+        forward.normalize();
+        const Vec3 right = forward.cross(Vec3(0, 1, 0)).normalized();
+        const Vec3 up    = right.cross(forward);
+        // The size of a pixel at the distance of the target, so that the
+        // point under the mouse stays there.
+        const float scale = 2.0f * m_orbit.distance
+                            * std::tan(c.fov * pi / 360.0f) / c.height;
+        const Vec3 move = (up * dy - right * dx) * scale;
+        for (int i = 0; i < 3; ++i)
+            m_orbit.target[i] += move[i];
+    }
+    camera_changed();
+}
+
+
+
+void
+OSLToyPreview::zoom(float steps)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        // The object has unit radius, so don't go inside it.
+        m_orbit.distance = std::clamp(m_orbit.distance * std::pow(0.9f, steps),
+                                      1.1f, 20.0f);
+    }
+    camera_changed();
+}
+
+
+
+void
+OSLToyPreview::reset_camera()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_orbit = Orbit();
+    }
+    camera_changed();
+}
+
+
+
+void
+OSLToyPreview::camera_changed()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_camera_moved = true;
+    }
+    m_wake.notify_one();
+}
+
+
+
+TestRenderCamera
+OSLToyPreview::camera() const
+{
+    TestRenderCamera c;
+    const float flat      = m_orbit.distance * std::cos(m_orbit.pitch);
+    const float offset[3] = { flat * std::sin(m_orbit.yaw),
+                              m_orbit.distance * std::sin(m_orbit.pitch),
+                              flat * std::cos(m_orbit.yaw) };
+    for (int i = 0; i < 3; ++i) {
+        c.target[i] = m_orbit.target[i];
+        c.eye[i]    = m_orbit.target[i] + offset[i];
+    }
+    c.width  = m_xres;
+    c.height = m_yres;
+    return c;
+}
+
+
+
+void
 OSLToyPreview::stop()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_has_pending = false;
         m_rendering   = false;
+        m_ready       = false;
         m_frame.clear();
         m_error.clear();
     }
@@ -190,14 +288,14 @@ OSLToyPreview::create_session(const std::vector<std::string>& include_paths,
     TestRenderSettings settings;
     settings.includePaths = include_paths;
     auto session          = std::make_unique<TestRenderSession>();
-    TestRenderCamera camera;
-    camera.eye[1] = 0.5f;  // look slightly down
-    camera.eye[2] = 2.8f;
-    camera.width  = m_xres;
-    camera.height = m_yres;
+    TestRenderCamera initial_camera;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        initial_camera = camera();
+    }
     if (!session->initialize(settings, error)
         || !session->setScene(m_mesh, error)
-        || !session->setCamera(camera, error)
+        || !session->setCamera(initial_camera, error)
         || !session->setEnvironmentMap(m_envmap, error))
         return false;
 
@@ -230,7 +328,8 @@ OSLToyPreview::run()
     std::unique_lock<std::mutex> lock(m_mutex);
     while (true) {
         m_wake.wait(lock, [this]() {
-            return m_quit || m_has_pending || m_rendering;
+            return m_quit || m_has_pending || m_rendering
+                   || (m_camera_moved && m_ready);
         });
         if (m_quit)
             break;
@@ -241,10 +340,20 @@ OSLToyPreview::run()
             Material material = std::move(m_pending);
             m_has_pending     = false;
             m_rendering       = false;
+            m_ready           = false;
             m_frame.clear();
             m_error.clear();
             lock.unlock();
             ok = apply(material, error);
+            lock.lock();
+            m_rendering = m_ready = ok;
+        }
+
+        if (ok && !m_has_pending && m_camera_moved && m_ready) {
+            const TestRenderCamera moved = camera();
+            m_camera_moved               = false;
+            lock.unlock();
+            ok = m_session->setCamera(moved, error);
             lock.lock();
             m_rendering = ok;
         }

@@ -22,6 +22,7 @@
 
 #include <QAction>
 #include <QMainWindow>
+#include <QPointF>
 #include <QTimer>
 
 class QGridLayout;
@@ -198,6 +199,9 @@ private:
 
     void timed_rerender_trigger();
 
+    // Mouse control of the 3D preview camera, on the render view
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
     // Send the current shader and parameter values to the 3D preview
     void update_preview();
     void poll_preview();
@@ -223,6 +227,7 @@ private:
     std::unique_ptr<OSLToyPreview> m_preview;
     std::atomic<int> m_preview_enabled { 0 };
     std::string m_preview_mesh, m_preview_env;
+    QPointF m_drag_position;
     // The shader as of the last successful compile
     std::string m_compiled_name;
     std::string m_compiled_source;

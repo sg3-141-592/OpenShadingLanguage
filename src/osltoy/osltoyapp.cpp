@@ -37,6 +37,7 @@
 #include <QTextEdit>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 // QT's extension foreach defines a foreach macro which interferes
 // with an OSL internal foreach method.  So we will undefine it here
@@ -648,6 +649,7 @@ OSLToyMainWindow::OSLToyMainWindow(OSLToyRenderer* rend, int xr, int yr)
 
     renderView = new OSLToyRenderView(xres, yres, this);
     m_renderer->set_resolution(xres, yres);
+    renderView->installEventFilter(this);
 
     QWidget* viewport     = new QWidget(this);
     QGridLayout* vplayout = new QGridLayout(this);
@@ -1136,6 +1138,53 @@ OSLToyMainWindow::set_preview_enabled(bool enabled)
         rerender_needed();
     }
 #endif
+}
+
+
+
+bool
+OSLToyMainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+#ifdef OSLTOY_HAS_TESTRENDER
+    if (watched == renderView && m_preview_enabled && m_preview) {
+        auto position = [](QMouseEvent* mouse) -> QPointF {
+#    if OSL_QT_MAJOR < 6
+            return mouse->localPos();
+#    else
+            return mouse->position();
+#    endif
+        };
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+            m_drag_position = position(static_cast<QMouseEvent*>(event));
+            return true;
+        case QEvent::MouseButtonDblClick:
+            m_preview->reset_camera();
+            return true;
+        case QEvent::MouseButtonRelease: return true;
+        case QEvent::MouseMove: {
+            auto mouse = static_cast<QMouseEvent*>(event);
+            // Moves without a button are left for the magnifier.
+            if (mouse->buttons() == Qt::NoButton)
+                break;
+            const QPointF delta = position(mouse) - m_drag_position;
+            m_drag_position     = position(mouse);
+            if (mouse->buttons() & Qt::LeftButton)
+                m_preview->orbit(delta.x(), delta.y());
+            else
+                m_preview->pan(delta.x(), delta.y());
+            return true;
+        }
+        case QEvent::Wheel:
+            // One notch of a wheel is 120 units.
+            m_preview->zoom(static_cast<QWheelEvent*>(event)->angleDelta().y()
+                            / 120.0f);
+            return true;
+        default: break;
+        }
+    }
+#endif
+    return QMainWindow::eventFilter(watched, event);
 }
 
 

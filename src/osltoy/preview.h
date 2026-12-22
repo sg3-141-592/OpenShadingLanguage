@@ -37,6 +37,15 @@ public:
     /// Replace the material and restart the render.
     void set_material(Material material);
 
+    /// Move the camera, restarting the render. Distances are in pixels of
+    /// mouse movement, and zoom() takes scroll wheel steps. A pass which is
+    /// in progress is allowed to finish, so that the image keeps updating
+    /// during a continuous drag.
+    void orbit(float dx, float dy);
+    void pan(float dx, float dy);
+    void zoom(float steps);
+    void reset_camera();
+
     /// Stop rendering until the next set_material().
     void stop();
 
@@ -52,6 +61,16 @@ private:
     bool create_session(const std::vector<std::string>& include_paths,
                         std::string& error);
     void interrupt();
+    TestRenderCamera camera() const;  // requires m_mutex
+    void camera_changed();
+
+    // The camera circles the target, always upright. Angles are in radians.
+    struct Orbit {
+        float yaw       = 0.0f;
+        float pitch     = 0.175f;  // look slightly down
+        float distance  = 2.85f;
+        float target[3] = { 0.0f, 0.0f, 0.0f };
+    };
 
     const int m_xres, m_yres;
     std::string m_envmap;
@@ -70,8 +89,11 @@ private:
     std::condition_variable m_wake;
     Material m_pending;
     bool m_has_pending = false;
-    bool m_rendering   = false;
-    bool m_quit        = false;
+    Orbit m_orbit;
+    bool m_camera_moved = false;
+    bool m_ready        = false;  // the session has a material to render
+    bool m_rendering    = false;
+    bool m_quit         = false;
     std::vector<float> m_frame;
     int m_width = 0, m_height = 0, m_samples = 0;
     std::string m_error;
