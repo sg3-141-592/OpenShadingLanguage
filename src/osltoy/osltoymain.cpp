@@ -40,6 +40,7 @@ static int threads          = 0;
 static int xres = 512, yres = 512;
 static std::vector<std::string> filenames;
 static std::vector<std::string> include_paths;
+static std::string preview_mesh, preview_env;
 
 
 static void
@@ -61,6 +62,10 @@ getargs(int argc, char* argv[])
     ap.arg("-I DIRPATH")
       .action([&](cspan<const char*> argv){ include_paths.emplace_back(argv[1]); })
       .help("Add DIRPATH to the list of header search paths.");
+    ap.arg("--preview-mesh %s:FILE", &preview_mesh)
+      .help("Geometry (.glb) for the 3D preview");
+    ap.arg("--preview-env %s:FILE", &preview_env)
+      .help("Latitude-longitude environment map for the 3D preview");
     // clang-format on
     ap.parse_args(argc, (const char**)argv);
 }
@@ -91,6 +96,7 @@ main(int argc, char* argv[])
     mainwin.show();
 
     mainwin.set_include_search_paths(include_paths);
+    mainwin.set_preview_assets(preview_mesh, preview_env);
 
     for (auto&& filename : filenames)
         mainwin.open_file(filename);

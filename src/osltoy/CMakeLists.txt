@@ -27,4 +27,11 @@ endif ()
 if (Qt6_FOUND)
     target_compile_definitions(osltoy PRIVATE OSL_QT_MAJOR=6)
 endif ()
+# The path traced preview needs libtestrender, which is not built in every
+# configuration (OptiX builds, or tests and OSL_BUILD_TESTRENDER_LIB both off).
+if (TARGET libtestrender)
+    target_sources (osltoy PRIVATE preview.cpp glbmesh.cpp)
+    target_link_libraries (osltoy PRIVATE libtestrender)
+    target_compile_definitions (osltoy PRIVATE OSLTOY_HAS_TESTRENDER)
+endif ()
 install_targets (osltoy)

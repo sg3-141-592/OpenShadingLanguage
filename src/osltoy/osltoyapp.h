@@ -58,6 +58,7 @@ public:
 
 class OSLToyRenderView;
 class OSLToySearchPathEditor;
+class OSLToyPreview;
 
 class OSLToyMainWindow final : public QMainWindow {
     Q_OBJECT
@@ -99,6 +100,18 @@ public:
 
     void rerender_needed() { m_rerender_needed = 1; }
 
+    // Geometry and lighting for the 3D preview, used when it is first enabled.
+    // Empty names select the built-in ones.
+    void set_preview_assets(const std::string& mesh_file,
+                            const std::string& env_file)
+    {
+        m_preview_mesh = mesh_file;
+        m_preview_env  = env_file;
+    }
+
+    // Switch the view between the 2D shader image and the path traced preview
+    void set_preview_enabled(bool enabled);
+
 private slots:
 
 private:
@@ -133,8 +146,8 @@ private:
                         const std::string& hotkey = "",
                         ACT trigger_action        = nullptr)
     {
-        QAction* act  = new QAction(label.size() ? label.c_str() : name.c_str(),
-                                    this);
+        QAction* act = new QAction(label.size() ? label.c_str() : name.c_str(),
+                                   this);
         actions[name] = act;
         if (hotkey.size())
             act->setShortcut(QString(hotkey.c_str()));
@@ -185,6 +198,10 @@ private:
 
     void timed_rerender_trigger();
 
+    // Send the current shader and parameter values to the 3D preview
+    void update_preview();
+    void poll_preview();
+
     void osl_do_rerender(float frametime);
 
     // Clear the param area. After this call, add things to paramLayout.
@@ -202,8 +219,14 @@ private:
 
     std::unique_ptr<OSLToyRenderer> m_renderer;
 
+    // Null until the 3D preview is first enabled
+    std::unique_ptr<OSLToyPreview> m_preview;
+    std::atomic<int> m_preview_enabled { 0 };
+    std::string m_preview_mesh, m_preview_env;
     // The shader as of the last successful compile
     std::string m_compiled_name;
+    std::string m_compiled_source;
+    int m_compiled_tab = 0;
 
     std::vector<std::shared_ptr<ParamRec>> m_shaderparams;
     OIIO::ParamValueList m_shaderparam_instvalues;

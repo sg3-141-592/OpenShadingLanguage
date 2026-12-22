@@ -5,6 +5,9 @@
 
 #include "osltoyapp.h"
 #include "codeeditor.h"
+#ifdef OSLTOY_HAS_TESTRENDER
+#    include "preview.h"
+#endif
 
 #include <QAction>
 #include <QApplication>
@@ -692,6 +695,14 @@ OSLToyMainWindow::OSLToyMainWindow(OSLToyRenderer* rend, int xr, int yr)
             &OSLToyMainWindow::restart_time);
     control_area_layout->addWidget(restartButton);
 
+#ifdef OSLTOY_HAS_TESTRENDER
+    auto previewButton = new QPushButton("3D Preview");
+    previewButton->setCheckable(true);
+    connect(previewButton, &QPushButton::toggled, this,
+            &OSLToyMainWindow::set_preview_enabled);
+    control_area_layout->addWidget(previewButton);
+#endif
+
     searchPathEditor
         = new OSLToySearchPathEditor(this, [&](auto&& paths) mutable {
               update_include_search_paths(paths);
@@ -1042,6 +1053,10 @@ static OIIO::thread_pool trigger_pool;
 void
 OSLToyMainWindow::timed_rerender_trigger(void)
 {
+    if (m_preview_enabled) {
+        poll_preview();
+        return;
+    }
     if (paused)
         return;
     float now = timer();
@@ -1075,7 +1090,8 @@ OSLToyMainWindow::osl_do_rerender(float /*frametime*/)
         renderer()->render_image();
         OIIO_MAYBE_UNUSED float rendertime = timer() - start;
 
-        renderView->update(renderer()->framebuffer());
+        if (!m_preview_enabled)
+            renderView->update(renderer()->framebuffer());
 
         float now = timer();
         // std::cout <<"render only " << (1.0f/rendertime) << "  with coco " << 1.0f/(now-start)
@@ -1092,6 +1108,105 @@ OSLToyMainWindow::osl_do_rerender(float /*frametime*/)
         last_finished_frametime = now;
     }
     m_working = 0;
+}
+
+
+
+void
+OSLToyMainWindow::set_preview_enabled(bool enabled)
+{
+#ifdef OSLTOY_HAS_TESTRENDER
+    m_preview_enabled = enabled;
+    if (enabled) {
+        if (!m_preview)
+            m_preview = std::make_unique<OSLToyPreview>(xres, yres,
+                                                        m_preview_mesh,
+                                                        m_preview_env);
+        statusFPS->setText(m_compiled_source.empty()
+                               ? "  3D preview: compile a shader first"
+                               : "  3D preview");
+        update_preview();
+    } else {
+        if (m_preview)
+            m_preview->stop();
+        // Show the last 2D image right away, even if paused.
+        if (!m_working && renderer()->framebuffer().initialized())
+            renderView->update(renderer()->framebuffer());
+        update_statusbar_fps(timer(), fps);
+        rerender_needed();
+    }
+#endif
+}
+
+
+
+void
+OSLToyMainWindow::update_preview()
+{
+#ifdef OSLTOY_HAS_TESTRENDER
+    ShaderGroupRef group = renderer()->shadergroup();
+    if (!m_preview_enabled || m_compiled_source.empty() || !group)
+        return;
+
+    OSLQuery query = shadingsys()->oslquery(*group, 0);
+    OSLToyPreview::Material material;
+    material.source = m_compiled_source;
+    material.name = OIIO::Filesystem::replace_extension(m_firstshadername, "");
+    material.include_paths = m_include_search_paths;
+
+    // Show the selected output if this shader has it, else a closure output,
+    // else whatever the shader assigns to Ci.
+    auto selected = query.getparam(m_selectedoutput.string());
+    if (selected && selected->isoutput) {
+        material.output = m_selectedoutput.string();
+    } else {
+        for (size_t p = 0; p < query.nparams(); ++p) {
+            auto param = query.getparam(p);
+            if (param->isoutput && param->isclosure) {
+                material.output = param->name.string();
+                break;
+            }
+        }
+    }
+
+    // Instance values may linger from a previously compiled shader.
+    for (auto&& value : m_shaderparam_instvalues) {
+        auto param = query.getparam(value.name().string());
+        if (param && param->type == value.type())
+            material.params.push_back(value);
+    }
+
+    m_preview->set_material(std::move(material));
+#endif
+}
+
+
+
+void
+OSLToyMainWindow::poll_preview()
+{
+#ifdef OSLTOY_HAS_TESTRENDER
+    // Don't race with a 2D render which was running when the mode changed.
+    if (!m_preview || m_working)
+        return;
+    std::vector<float> rgb;
+    int width = 0, height = 0, samples = 0;
+    std::string error;
+    if (!m_preview->poll(rgb, width, height, samples, error))
+        return;
+    if (!rgb.empty()) {
+        OIIO::ImageBuf image(
+            OIIO::ImageSpec(width, height, 3, OIIO::TypeDesc::FLOAT));
+        image.set_pixels(image.roi(), OIIO::TypeDesc::FLOAT, rgb.data());
+        renderView->update(image);
+        statusFPS->setText(
+            OSL::fmtformat("  3D preview: {} samples", samples).c_str());
+    }
+    if (!error.empty()) {
+        set_error_message(m_compiled_tab, "3D preview: " + error);
+        statusFPS->setText("  3D preview failed");
+    }
+#endif
 }
 
 
@@ -1190,7 +1305,9 @@ OSLToyMainWindow::recompile_shaders()
                         m_diddlers.clear();
                         m_selectedoutput = ustring();
                     }
-                    m_compiled_name = briefname;
+                    m_compiled_name   = briefname;
+                    m_compiled_source = source;
+                    m_compiled_tab    = tab;
                 }
             } else {
                 // Force tab display to the error
@@ -1304,6 +1421,7 @@ OSLToyMainWindow::build_shader_group()
         if (globals_needed[i] == "time")
             m_shader_uses_time = true;
 
+    update_preview();
     rerender_needed();
 }
 
@@ -1379,6 +1497,7 @@ OSLToyMainWindow::make_param_adjustment_row(ParamRec* param,
                     if (checked) {
                         // Save the selected output parameter
                         m_selectedoutput = param->name;
+                        update_preview();
                     }
                 });
 
@@ -1551,6 +1670,7 @@ OSLToyMainWindow::set_param_instance_value(ParamRec* param)
             shadingsys()->ReParameter(*renderer()->shadergroup(),
                                       param->layername, param->name,
                                       param->type, val->data());
+        update_preview();
         rerender_needed();
     } else {
         build_shader_group();
