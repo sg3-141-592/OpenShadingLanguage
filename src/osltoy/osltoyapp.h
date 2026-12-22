@@ -202,6 +202,9 @@ private:
 
     std::unique_ptr<OSLToyRenderer> m_renderer;
 
+    // The shader as of the last successful compile
+    std::string m_compiled_name;
+
     std::vector<std::shared_ptr<ParamRec>> m_shaderparams;
     OIIO::ParamValueList m_shaderparam_instvalues;
     std::unordered_map<std::string, bool> m_diddlers;

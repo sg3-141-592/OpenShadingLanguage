@@ -1139,8 +1139,15 @@ OSLToyMainWindow::recompile_shaders()
     m_groupname.clear();
 
     QtUtils::clear_layout(paramLayout);
+    // Compile the shader in the current tab. If that tab does not hold a
+    // shader, compile the first one which does.
+    std::vector<int> tab_order { textTabs->currentIndex() };
+    for (int tab = 0; tab < ntabs(); ++tab)
+        if (tab != textTabs->currentIndex())
+            tab_order.push_back(tab);
+
     bool ok = true;
-    for (int tab = 0; tab < ntabs(); ++tab) {
+    for (int tab : tab_order) {
         auto editor            = editors[tab];
         std::string briefname  = editor->brief_filename();
         std::string shadername = OIIO::Filesystem::filename(briefname);
@@ -1176,6 +1183,14 @@ OSLToyMainWindow::recompile_shaders()
                                                             osooutput);
                 if (!ok) {
                     // FIXME -- handle .oso error. What can happen?
+                } else {
+                    // Settings made for a different shader don't apply.
+                    if (briefname != m_compiled_name) {
+                        m_shaderparam_instvalues.clear();
+                        m_diddlers.clear();
+                        m_selectedoutput = ustring();
+                    }
+                    m_compiled_name = briefname;
                 }
             } else {
                 // Force tab display to the error
