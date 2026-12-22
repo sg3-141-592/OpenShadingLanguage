@@ -6,6 +6,7 @@
 
 #include <OSL/oslcomp.h>
 #include <OSL/oslexec.h>
+#include <OSL/oslquery.h>
 
 #include <OpenImageIO/filesystem.h>
 #include <OpenImageIO/imagebuf.h>
@@ -213,7 +214,7 @@ public:
         const size_t triangleCount = mesh.triangles.size() / 3;
         const bool normalPerVertex = haveNormals
                                      && scene.normals.size() == vertexCount;
-        const bool uvPerVertex     = haveUVs && scene.uvs.size() == vertexCount;
+        const bool uvPerVertex = haveUVs && scene.uvs.size() == vertexCount;
 
         scene.triangles.reserve(triangleCount);
         scene.n_triangles.reserve(triangleCount);
@@ -269,15 +270,19 @@ public:
         return true;
     }
 
+    // A null `params` selects the strict behavior of the overload without
+    // parameters, which requires a closure output.
     bool setMaterialFromOsl(const std::string& oslSource,
                             const std::string& shaderName,
-                            const std::string& outputName, std::string& error)
+                            const std::string& outputName,
+                            const OIIO::ParamValueList* params,
+                            std::string& error)
     {
         if (oslSource.empty() || shaderName.empty()) {
             error = "empty OSL material";
             return false;
         }
-        if (outputName.empty()) {
+        if (outputName.empty() && !params) {
             error = "an OSL material output name is required";
             return false;
         }
@@ -286,36 +291,74 @@ public:
             return false;
         }
 
-        // A generated MaterialX shader exposes its result as a closure color
-        // output (for example "out").  Wrap it in a closure passthrough layer
-        // so that the shader group's root output is the standard "Ci" that the
-        // testrender shading path reads.
-        static const char* passthroughSource
+        // The testrender shading path reads the closure in "Ci".  A shader
+        // that exposes its result as an output needs a layer after it which
+        // assigns that output to Ci.
+        static const char* closureSource
             = "surface osl_testrender_closure_passthrough(\n"
               "    closure color Cin = 0.0)\n"
               "{\n"
               "    Ci = Cin;\n"
               "}\n";
-        const std::string passthroughName = "osl_testrender_closure_passthrough";
+        static const char* colorSource
+            = "surface osl_testrender_color_passthrough(color Cin = 0.0)\n"
+              "{\n"
+              "    Ci = clamp(Cin, color(0), color(1)) * diffuse(N);\n"
+              "}\n";
+        const std::string closureName = "osl_testrender_closure_passthrough";
+        const std::string colorName   = "osl_testrender_color_passthrough";
         clearErrors();
-        // The passthrough never changes, so only the first material loads it.
+        // The passthroughs never change, so only the first material loads them.
         if (_materialID < 0
-            && !loadShader(passthroughName, passthroughSource, error))
+            && (!loadShader(closureName, closureSource, error)
+                || !loadShader(colorName, colorSource, error)))
             return false;
-        if (!loadShader(shaderName, oslSource, error))
+        std::string oso;
+        if (!loadShader(shaderName, oslSource, error, &oso))
             return false;
+
+        std::string passthroughName = closureName;
+        if (params && !outputName.empty()) {
+            OSLQuery query;
+            query.open_bytecode(oso);
+            const OSLQuery::Parameter* output = query.getparam(outputName);
+            if (!output || !output->isoutput) {
+                error = "shader has no output named " + outputName;
+                return false;
+            }
+            if (!output->isclosure) {
+                if (output->isstruct
+                    || (!output->type.is_vec3() && output->type != TypeFloat)) {
+                    error = "cannot display an output of this type: "
+                            + outputName;
+                    return false;
+                }
+                passthroughName = colorName;
+            }
+        }
+
         ShaderGroupRef group = _shadingsys->ShaderGroupBegin(shaderName);
         if (!group) {
             error = "could not begin OSL shader group";
             return false;
         }
-        bool ok = _shadingsys->Shader(*group, "surface", shaderName,
-                                      "material");
-        ok = _shadingsys->Shader(*group, "surface", passthroughName, "output")
+        bool ok = true;
+        if (params) {
+            for (const OIIO::ParamValue& p : *params)
+                ok = _shadingsys->Parameter(*group, p.name(), p.type(),
+                                            p.data())
+                     && ok;
+        }
+        ok = _shadingsys->Shader(*group, "surface", shaderName, "material")
              && ok;
-        ok = _shadingsys->ConnectShaders(*group, "material", outputName,
-                                         "output", "Cin")
-             && ok;
+        if (!outputName.empty()) {
+            ok = _shadingsys->Shader(*group, "surface", passthroughName,
+                                     "output")
+                 && ok;
+            ok = _shadingsys->ConnectShaders(*group, "material", outputName,
+                                             "output", "Cin")
+                 && ok;
+        }
         ok = _shadingsys->ShaderGroupEnd(*group) && ok;
         if (!ok) {
             error = takeRendererError("OSL shader group compilation failed");
@@ -608,9 +651,9 @@ public:
         }
         bool ok = true;
         if (useEnv) {
-            ok                 = _shadingsys->Parameter(*group, "Kb", TypeFloat,
-                                                        &_lightIntensity)
-                                 && ok;
+            ok = _shadingsys->Parameter(*group, "Kb", TypeFloat,
+                                        &_lightIntensity)
+                 && ok;
             const char* envmap = _envMapFilename.c_str();
             ok = _shadingsys->Parameter(*group, "envmap_filename", TypeString,
                                         &envmap)
@@ -642,7 +685,7 @@ public:
     // search path, because the shading system caches shaders found there by
     // name and would keep returning the first version of an edited material.
     bool loadShader(const std::string& name, const std::string& source,
-                    std::string& error)
+                    std::string& error, std::string* bytecode = nullptr)
     {
         CompileErrorHandler compileErrors;
         OSLCompiler compiler(&compileErrors);
@@ -662,6 +705,8 @@ public:
             error = takeRendererError("could not load the compiled OSL shader");
             return false;
         }
+        if (bytecode)
+            *bytecode = std::move(oso);
         return true;
     }
 
@@ -761,7 +806,19 @@ TestRenderSession::setMaterialFromOsl(const std::string& oslSource,
                                       const std::string& outputName,
                                       std::string& error)
 {
-    return _impl->setMaterialFromOsl(oslSource, shaderName, outputName, error);
+    return _impl->setMaterialFromOsl(oslSource, shaderName, outputName, nullptr,
+                                     error);
+}
+
+bool
+TestRenderSession::setMaterialFromOsl(const std::string& oslSource,
+                                      const std::string& shaderName,
+                                      const std::string& outputName,
+                                      const OIIO::ParamValueList& params,
+                                      std::string& error)
+{
+    return _impl->setMaterialFromOsl(oslSource, shaderName, outputName, &params,
+                                     error);
 }
 
 bool

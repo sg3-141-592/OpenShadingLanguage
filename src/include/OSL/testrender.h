@@ -7,6 +7,8 @@
 #include <OSL/export.h>
 #include <OSL/oslconfig.h>
 
+#include <OpenImageIO/paramlist.h>
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -91,6 +93,17 @@ public:
     bool setMaterialFromOsl(const std::string& oslSource,
                             const std::string& shaderName,
                             const std::string& outputName, std::string& error);
+
+    /// As above, but apply `params` as instance values of the shader, and
+    /// accept more kinds of output. A closure output is used as the surface.
+    /// A color, point, vector, normal or float output is clamped to [0,1] and
+    /// used as a diffuse reflectance. If `outputName` is empty, the shader
+    /// must assign Ci itself.
+    bool setMaterialFromOsl(const std::string& oslSource,
+                            const std::string& shaderName,
+                            const std::string& outputName,
+                            const OIIO::ParamValueList& params,
+                            std::string& error);
 
     /// Select the display mode: "combined", "albedo", "normal" or "uv".
     bool setRenderPass(const std::string& pass, std::string& error);
